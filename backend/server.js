@@ -1,0 +1,185 @@
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const path = require('path');
+const admin = require('firebase-admin');
+
+admin.initializeApp({ credential: admin.credential.applicationDefault() });
+const db = admin.firestore();
+const locations = db.collection('locations');
+const apiLogs = db.collection('api_logs');
+const KEY = process.env.GOOGLE_API_KEY;
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '10kb' }));
+app.use(express.static(path.join(__dirname, '..', 'frontend')));
+
+const wrap = (fn) => (req, res) => fn(req, res).catch((e) => {
+  console.error(e);
+  res.status(e.status || 500).json({ error: e.message || 'Internal server error' });
+});
+const httpErr = (status, message) => Object.assign(new Error(message), { status });
+
+// Calls Google and logs every outgoing call (endpoint, status, response time).
+async function callGoogle(endpoint, params) {
+  const url = `https://maps.googleapis.com/maps/api/${endpoint}/json?` +
+    new URLSearchParams({ ...params, key: KEY });
+  const start = Date.now();
+  let status = 'NETWORK_ERROR', data = null;
+  try {
+    const r = await fetch(url);
+    data = await r.json();
+    status = data.status || `HTTP_${r.status}`;
+  } catch (e) { /* status stays NETWORK_ERROR */ }
+  await apiLogs.add({ endpoint, status, responseTimeMs: Date.now() - start,
+    createdAt: admin.firestore.FieldValue.serverTimestamp() });
+  return { status, data };
+}
+
+// Generic timed + logged call for non-Google APIs (Wikipedia, Open-Meteo).
+async function callJson(endpoint, url) {
+  const start = Date.now();
+  let status = 'NETWORK_ERROR', data = null;
+  try {
+    const r = await fetch(url, { headers: { 'User-Agent': 'LocationInsights/1.0 (internship demo)' } });
+    status = r.ok ? 'OK' : `HTTP_${r.status}`;
+    if (r.ok) data = await r.json();
+  } catch (e) { /* keep NETWORK_ERROR */ }
+  await apiLogs.add({ endpoint, status, responseTimeMs: Date.now() - start,
+    createdAt: admin.firestore.FieldValue.serverTimestamp() });
+  return { status, data };
+}
+
+// Photo + short description from Wikipedia (tries a few search terms).
+async function wikiInfo(terms) {
+  for (const t of terms.filter(Boolean)) {
+    const q = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: t, gsrlimit: '1',
+      prop: 'pageimages|extracts|info', piprop: 'thumbnail', pithumbsize: '1000', exintro: '1',
+      explaintext: '1', exsentences: '4', inprop: 'url', format: 'json' });
+    const { data } = await callJson('wikipedia/search', `https://en.wikipedia.org/w/api.php?${q}`);
+    const page = data?.query?.pages && Object.values(data.query.pages)[0];
+    if (page) return { wikiTitle: page.title, description: page.extract || null,
+      photoUrl: page.thumbnail?.source || null, wikiUrl: page.fullurl || null };
+  }
+  return { wikiTitle: null, description: null, photoUrl: null, wikiUrl: null };
+}
+
+// Nearby attractions = Wikipedia articles within 10 km.
+async function wikiNearby(lat, lng) {
+  const q = new URLSearchParams({ action: 'query', list: 'geosearch', gscoord: `${lat}|${lng}`,
+    gsradius: '10000', gslimit: '9', format: 'json' });
+  const { data } = await callJson('wikipedia/geosearch', `https://en.wikipedia.org/w/api.php?${q}`);
+  return (data?.query?.geosearch || []).map((g) => ({ name: g.title, distanceM: Math.round(g.dist) }));
+}
+
+async function enrichPlace(query, city, lat, lng) {
+  const [info, nearbyPlaces] = await Promise.all([
+    wikiInfo([query, query.split(',')[0], city]), wikiNearby(lat, lng)]);
+  return { ...info, nearbyPlaces, enriched: true };
+}
+
+const comp = (r, ...types) =>
+  (r.address_components || []).find((c) => types.some((t) => c.types.includes(t)))?.long_name || null;
+const serialize = (d) => {
+  const x = d.data();
+  return { id: d.id, ...x, createdAt: x.createdAt?.toDate().toISOString() || null };
+};
+
+app.get('/api/config', (_req, res) => res.json({ mapsKey: process.env.GOOGLE_MAPS_BROWSER_KEY || '' }));
+
+app.post('/api/locations', wrap(async (req, res) => {
+  const query = typeof req.body.query === 'string' ? req.body.query.trim() : '';
+  if (query.length < 2 || query.length > 200) throw httpErr(400, 'query must be a string of 2-200 characters');
+  if (!KEY) throw httpErr(500, 'Server is missing GOOGLE_API_KEY');
+
+  // Bonus: cache - repeated query does not call Google again
+  const hit = await locations.where('queryNormalized', '==', query.toLowerCase()).limit(1).get();
+  if (!hit.empty) return res.json({ ...serialize(hit.docs[0]), cached: true });
+
+  const geo = await callGoogle('geocode', { address: query });
+  if (geo.status === 'ZERO_RESULTS') throw httpErr(404, 'No results found for that place');
+  if (geo.status !== 'OK') throw httpErr(502, `Google Geocoding error: ${geo.status}`);
+  const r = geo.data.results[0];
+  const { lat, lng } = r.geometry.location;
+
+  // Photo, description and nearby attractions (best-effort, never fails the request).
+  const city = comp(r, 'locality', 'postal_town', 'administrative_area_level_2');
+  const extra = await enrichPlace(query, city, lat, lng);
+
+  const entry = {
+    query, queryNormalized: query.toLowerCase(), formattedAddress: r.formatted_address,
+    lat, lng, placeId: r.place_id,
+    city: comp(r, 'locality', 'postal_town', 'administrative_area_level_2'),
+    country: comp(r, 'country'), ...extra, apiStatus: geo.status,
+    createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  };
+  const ref = await locations.add(entry);
+  res.status(201).json(serialize(await ref.get()));
+}));
+
+app.get('/api/locations', wrap(async (req, res) => {
+  const snap = await locations.orderBy('createdAt', 'desc').limit(500).get();
+  let items = snap.docs.map(serialize);
+  const s = (req.query.search || '').toString().toLowerCase();
+  if (s) items = items.filter((i) => [i.query, i.formattedAddress, i.city, i.country]
+    .some((v) => (v || '').toLowerCase().includes(s)));
+  res.json(items);
+}));
+
+app.get('/api/locations/:id', wrap(async (req, res) => {
+  const d = await locations.doc(req.params.id).get();
+  if (!d.exists) throw httpErr(404, 'Not found');
+  const x = d.data();
+  if (!x.enriched) { // backfill entries saved before photos existed
+    await d.ref.update(await enrichPlace(x.query, x.city, x.lat, x.lng));
+    return res.json(serialize(await d.ref.get()));
+  }
+  res.json(serialize(d));
+}));
+
+app.get('/api/locations/:id/weather', wrap(async (req, res) => {
+  const d = await locations.doc(req.params.id).get();
+  if (!d.exists) throw httpErr(404, 'Not found');
+  const { lat, lng } = d.data();
+  const q = new URLSearchParams({ latitude: lat, longitude: lng, timezone: 'auto', forecast_days: '3',
+    current: 'temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code',
+    daily: 'temperature_2m_max,temperature_2m_min,weather_code' });
+  const w = await callJson('open-meteo/forecast', `https://api.open-meteo.com/v1/forecast?${q}`);
+  if (w.status !== 'OK') throw httpErr(502, 'Weather service unavailable');
+  res.json({ current: w.data.current, daily: w.data.daily });
+}));
+
+app.delete('/api/locations/:id', wrap(async (req, res) => {
+  const ref = locations.doc(req.params.id);
+  if (!(await ref.get()).exists) throw httpErr(404, 'Not found');
+  await ref.delete();
+  res.status(204).end();
+}));
+
+app.get('/api/logs', wrap(async (_req, res) => {
+  const snap = await apiLogs.orderBy('createdAt', 'desc').limit(100).get();
+  res.json(snap.docs.map((d) => { const x = d.data(); return { id: d.id, ...x, createdAt: x.createdAt?.toDate().toISOString() }; }));
+}));
+
+app.get('/api/stats', wrap(async (_req, res) => {
+  const [locs, logs] = await Promise.all([locations.get(), apiLogs.get()]);
+  const perDay = {}, cities = {};
+  locs.docs.forEach((d) => {
+    const x = d.data();
+    const day = x.createdAt?.toDate().toISOString().slice(0, 10);
+    if (day) perDay[day] = (perDay[day] || 0) + 1;
+    if (x.city) cities[x.city] = (cities[x.city] || 0) + 1;
+  });
+  const l = logs.docs.map((d) => d.data());
+  const ok = l.filter((x) => x.status === 'OK').length;
+  res.json({
+    totalEntries: locs.size, totalApiCalls: l.length,
+    apiSuccessRate: l.length ? +(ok / l.length * 100).toFixed(1) : 0,
+    avgResponseTimeMs: l.length ? Math.round(l.reduce((a, x) => a + x.responseTimeMs, 0) / l.length) : 0,
+    entriesPerDay: Object.entries(perDay).sort().map(([date, count]) => ({ date, count })),
+    topCities: Object.entries(cities).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([city, count]) => ({ city, count })),
+  });
+}));
+
+app.listen(process.env.PORT || 3000, () => console.log('API running on port', process.env.PORT || 3000));
