@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Location Insights</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<style>
+:root,[data-theme=cove]{--bg:#efe6da;--card:rgba(255,255,255,.66);--ink:#2a2520;--mut:#7a6f63;--pri:#2a2520;--onpri:#fff;--acc:#b0793f;--bd:rgba(80,60,40,.14);--err:#b3362b;--b1:#f3d9b8;--b2:#cfe0e6}
+[data-theme=espresso]{--bg:#17100c;--card:rgba(255,255,255,.06);--ink:#f3e9dc;--mut:#a39382;--pri:#d9b26f;--onpri:#1a120d;--acc:#d9b26f;--bd:rgba(217,178,111,.22);--err:#ff8a7a;--b1:#4a2f1d;--b2:#2b1d14}
+[data-theme=eco]{--bg:#e7efdc;--card:rgba(255,255,255,.72);--ink:#1f3a24;--mut:#5d7561;--pri:#2f6b3a;--onpri:#fff;--acc:#2f6b3a;--bd:rgba(47,107,58,.18);--err:#b3362b;--b1:#cfe6b8;--b2:#f6e9c8}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;font-family:Inter,system-ui,sans-serif;background:var(--bg);color:var(--ink);transition:background .4s,color .4s}
+body::before{content:"";position:fixed;inset:-20%;z-index:-1;background:radial-gradient(500px 400px at 80% 10%,var(--b1),transparent 65%),radial-gradient(500px 400px at 10% 90%,var(--b2),transparent 65%);animation:drift 18s ease-in-out infinite alternate}
+@keyframes drift{to{transform:translate(50px,30px) scale(1.12)}}
+@keyframes rise{from{opacity:0;transform:translateY(20px)}}
+@keyframes shimmer{to{background-position:-200% 0}}
+main{max-width:1120px;margin:0 auto;padding:16px 18px 60px}
+.view{animation:rise .55s cubic-bezier(.2,.7,.2,1) both}.stg>*{animation:rise .6s both;animation-delay:calc(var(--i,0)*70ms)}
+.nav{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;padding:6px 0 10px}
+.logo{font-family:'Cormorant Garamond',serif;font-size:1.5rem;font-weight:600;color:inherit;text-decoration:none}
+.links,.themes{display:flex;gap:6px;padding:6px 8px;border-radius:999px;background:var(--card);border:1px solid var(--bd);backdrop-filter:blur(12px)}
+.links a{padding:7px 16px;border-radius:999px;color:var(--mut);text-decoration:none;font-size:.9rem;font-weight:500;transition:.25s}
+.links a.on,.links a:hover{background:var(--pri);color:var(--onpri)}
+.dot{width:20px;height:20px;padding:0;border-radius:50%;border:2px solid var(--bg);cursor:pointer;transition:transform .25s}.dot:hover{transform:scale(1.25)}
+h1{font-family:'Cormorant Garamond',serif;font-weight:500;font-size:clamp(2.4rem,6vw,4.2rem);line-height:1.02;margin:0 0 14px}h1 em{color:var(--acc)}
+h2{font-family:'Cormorant Garamond',serif;font-size:1.5rem;font-weight:600;margin:0 0 12px}
+.hero{padding:30px 0 20px;max-width:760px}.kicker{color:var(--acc);font-size:.8rem;letter-spacing:.14em;text-transform:uppercase;font-weight:600;margin:0 0 10px}
+.sub{color:var(--mut);font-size:1.05rem;margin:0 0 22px;max-width:520px}.mut{color:var(--mut);font-size:.85rem}
+.search{display:flex;gap:8px;padding:8px;border-radius:999px;background:var(--card);border:1px solid var(--bd);backdrop-filter:blur(14px);box-shadow:0 12px 40px rgba(0,0,0,.08)}
+input{font:inherit;flex:1;min-width:0;padding:12px 18px;border:0;background:transparent;color:var(--ink);outline:none}input::placeholder{color:var(--mut)}
+button{font:inherit;font-weight:600;padding:12px 26px;border-radius:999px;border:0;background:var(--pri);color:var(--onpri);cursor:pointer;transition:transform .2s,opacity .2s}
+button:hover{transform:translateY(-2px)}button:disabled{opacity:.6}button.link{background:none;color:var(--err);padding:2px 8px}button.dot{padding:0}
+.err{color:var(--err);margin:12px 10px 0}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:24px;padding:20px;margin-bottom:16px;backdrop-filter:blur(14px);box-shadow:0 10px 30px rgba(0,0,0,.05)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px;margin-bottom:16px}.cards .card{margin:0;transition:transform .3s}.cards .card:hover{transform:translateY(-5px)}
+.big{font-family:'Cormorant Garamond',serif;font-size:2.5rem;font-weight:600;color:var(--acc);line-height:1}
+.grid2{display:grid;grid-template-columns:1.2fr 1fr;gap:16px}@media(max-width:820px){.grid2{grid-template-columns:1fr}.search{border-radius:24px;flex-wrap:wrap}.search button{width:100%}}
+.pcs{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}
+.pc{display:block;border-radius:22px;overflow:hidden;background:var(--card);border:1px solid var(--bd);color:inherit;text-decoration:none;transition:transform .3s,box-shadow .3s}.pc:hover{transform:translateY(-6px);box-shadow:0 18px 40px rgba(0,0,0,.15)}
+.imw{overflow:hidden;height:150px}.im{height:100%;background:linear-gradient(135deg,var(--b1),var(--acc)) center/cover;display:grid;place-items:center;font:600 3rem 'Cormorant Garamond',serif;color:#fff;transition:transform .6s}.pc:hover .im{transform:scale(1.1)}.pb{padding:12px 14px}
+.phero{height:340px;border-radius:28px;background:linear-gradient(135deg,var(--b1),var(--acc)) center/cover;display:flex;align-items:flex-end;overflow:hidden;margin-bottom:16px}
+.shade{width:100%;padding:60px 26px 24px;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.7))}.shade h1{margin:0;color:#fff}.shade a{color:#fff;opacity:.85;text-decoration:none;font-size:.9rem}
+#map,#pmap{height:340px;border-radius:16px;overflow:hidden}
+.near{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--bd);animation:rise .5s both;animation-delay:calc(var(--i)*60ms)}.near button{padding:6px 14px;font-size:.8rem}
+.day{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--bd)}.temp{font-family:'Cormorant Garamond',serif;font-size:3rem;font-weight:600;color:var(--acc)}
+.sk{height:120px;border-radius:20px;margin-bottom:14px;background:linear-gradient(90deg,var(--card) 25%,var(--bd) 50%,var(--card) 75%) 0 0/200% 100%;animation:shimmer 1.2s linear infinite}
+#search{width:100%;margin-bottom:12px;border:1px solid var(--bd);border-radius:999px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:.88rem}th{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--mut)}
+th,td{text-align:left;padding:10px;border-bottom:1px solid var(--bd);white-space:nowrap}th.s{cursor:pointer}td a{color:var(--acc);font-weight:600;text-decoration:none}tr:hover td{background:rgba(127,127,127,.07)}
+@media(prefers-reduced-motion:reduce){*,body::before{animation:none!important;transition:none!important}}
+</style></head><body><main>
+<nav class="nav"><a class="logo" href="#home">&#128205; Location Insights</a>
+<div class="links"><a data-nav="home" href="#home">Explore</a><a data-nav="dashboard" href="#dashboard">Dashboard</a><a data-nav="logs" href="#logs">API Log</a></div>
+<div class="themes"><button class="dot" data-t="cove" style="background:#b0793f" aria-label="Coastal"></button><button class="dot" data-t="espresso" style="background:#2a1a12" aria-label="Espresso"></button><button class="dot" data-t="eco" style="background:#2f6b3a" aria-label="Eco"></button></div></nav>
+
+<section id="v-home" class="view" hidden>
+<div class="hero stg"><p class="kicker" style="--i:0">Geocoding &middot; Firestore &middot; Google Maps</p>
+<h1 style="--i:1">Every place, <em>beautifully mapped</em></h1>
+<p class="sub" style="--i:2">Type any address or landmark. We find its coordinates, photo, weather and nearby attractions.</p>
+<form id="f" class="search" style="--i:3"><input id="q" placeholder="e.g. Taj Mahal, Agra" required minlength="2" maxlength="200"><button id="b">Search</button></form><div id="msg"></div></div>
+<h2>Recently explored</h2><div id="recent" class="pcs stg"></div></section>
+
+<section id="v-dashboard" class="view" hidden>
+<div id="cards" class="cards stg"></div>
+<div class="grid2"><div class="card"><h2>All locations</h2><div id="map"></div></div><div class="card"><h2>Entries per day</h2><canvas id="chart" height="230"></canvas></div></div>
+<div class="card"><h2>Stored entries</h2><input id="search" placeholder="Search entries…"><div class="scroll"><table id="t"></table></div></div></section>
+
+<section id="v-place" class="view" hidden></section>
+<section id="v-logs" class="view" hidden><div class="card"><h2>API call log (latest 100)</h2><div class="scroll"><table id="logs"></table></div></div></section>
+</main>
+<script>
+const API_BASE = window.API_BASE || '';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let rows = [], sort = { k: 'createdAt', dir: -1 }, chart;
+const views = ['home', 'dashboard', 'logs', 'place'];
+
+async function api(path, opts) {
+  const r = await fetch(API_BASE + path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  if (r.status === 204) return null;
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Request failed (${r.status})`);
+  return d;
+}
+
+// ---------- routing (#home, #dashboard, #logs, #place/<id>) ----------
+function route() {
+  const [v, id] = (location.hash.slice(1) || 'home').split('/');
+  const name = views.includes(v) ? v : 'home';
+  views.forEach((x) => { $('v-' + x).hidden = x !== name; });
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('on', a.dataset.nav === (name === 'place' ? 'dashboard' : name)));
+  window.scrollTo(0, 0);
+  if (name === 'dashboard') drawMap('map', rows);
+  if (name === 'place') loadPlace(id);
+}
+addEventListener('hashchange', route);
+
+// ---------- search ----------
+async function addPlace(query, btn) {
+  const old = btn.textContent; btn.disabled = true; btn.textContent = 'Searching…'; $('msg').innerHTML = '';
+  try {
+    const x = await api('/api/locations', { method: 'POST', body: JSON.stringify({ query }) });
+    await refresh(); location.hash = 'place/' + x.id; $('q').value = '';
+  } catch (err) {
+    $('msg').innerHTML = `<div class="err">${esc(err.message)}</div>`; location.hash = 'home';
+  } finally { btn.disabled = false; btn.textContent = old; }
+}
+$('f').addEventListener('submit', (e) => { e.preventDefault(); addPlace($('q').value, $('b')); });
+
+// ---------- data ----------
+async function refresh() {
+  try {
+    const [list, stats, logs] = await Promise.all([api('/api/locations'), api('/api/stats'), api('/api/logs')]);
+    rows = list; renderHome(); renderStats(stats); renderTable(); renderLogs(logs); renderChart(stats);
+    if (!$('v-dashboard').hidden) drawMap('map', rows);
+  } catch (err) { $('msg').innerHTML = `<div class="err">Could not load data: ${esc(err.message)}</div>`; }
+}
+const pcard = (r, i) => `<a class="pc" href="#place/${esc(r.id)}" style="--i:${i}"><div class="imw"><div class="im" style="${r.photoUrl ? `background-image:url('${esc(r.photoUrl)}')` : ''}">${r.photoUrl ? '' : esc((r.city || r.query)[0].toUpperCase())}</div></div><div class="pb"><b>${esc(r.city || r.query)}</b><div class="mut">${esc(r.formattedAddress)}</div></div></a>`;
+function renderHome() {
+  $('recent').innerHTML = rows.length ? rows.slice(0, 8).map(pcard).join('') : '<p class="mut">Nothing yet. Search a place above.</p>';
+}
+function countUp(el, to, suffix = '', dec = 0) {
+  const t0 = performance.now();
+  (function step(t) { const p = Math.min((t - t0) / 900, 1); el.textContent = (to * (1 - Math.pow(1 - p, 3))).toFixed(dec) + suffix; if (p < 1) requestAnimationFrame(step); })(t0);
+}
+function renderStats(s) {
+  const c = (id, l, i) => `<div class="card" style="--i:${i}"><div class="big" id="${id}">0</div><div class="mut">${l}</div></div>`;
+  $('cards').innerHTML = c('n1', 'Total entries', 0) + c('n2', 'API success rate', 1) + c('n3', 'Avg response time', 2) +
+    `<div class="card" style="--i:3"><div class="big">${esc(s.topCities[0]?.city || '—')}</div><div class="mut">Most-searched city</div></div>`;
+  countUp($('n1'), s.totalEntries); countUp($('n2'), s.apiSuccessRate, '%', 1); countUp($('n3'), s.avgResponseTimeMs, ' ms');
+}
+function renderTable() {
+  const term = $('search').value.toLowerCase();
+  const cols = [['query','Query'],['formattedAddress','Address'],['city','City'],['country','Country'],['lat','Lat'],['lng','Lng'],['createdAt','Created']];
+  const data = rows.filter((r) => [r.query, r.formattedAddress, r.city, r.country].join(' ').toLowerCase().includes(term))
+    .sort((a, b) => (a[sort.k] > b[sort.k] ? 1 : a[sort.k] < b[sort.k] ? -1 : 0) * sort.dir);
+  $('t').innerHTML = '<tr>' + cols.map(([k, l]) => `<th class="s" data-k="${k}">${l}${sort.k === k ? (sort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '<th></th></tr>' +
+    (data.map((r) => '<tr>' + cols.map(([k]) => `<td>${k === 'query' ? `<a href="#place/${esc(r.id)}">${esc(r.query)}</a>` : esc(k === 'createdAt' ? new Date(r[k]).toLocaleString() : r[k])}</td>`).join('') +
+      `<td><button class="link" data-del="${esc(r.id)}">Delete</button></td></tr>`).join('') || '<tr><td colspan="8" class="mut">No entries yet</td></tr>');
+}
+$('t').addEventListener('click', async (e) => {
+  const th = e.target.closest('th[data-k]');
+  if (th) { sort = { k: th.dataset.k, dir: sort.k === th.dataset.k ? -sort.dir : 1 }; return renderTable(); }
+  const id = e.target.dataset.del;
+  if (id && confirm('Delete this entry?')) { try { await api('/api/locations/' + id, { method: 'DELETE' }); refresh(); } catch (err) { alert(err.message); } }
+});
+$('search').addEventListener('input', renderTable);
+const renderLogs = (l) => { $('logs').innerHTML = '<tr><th>Time</th><th>Endpoint</th><th>Status</th><th>Response (ms)</th></tr>' +
+  l.map((x) => `<tr><td>${esc(new Date(x.createdAt).toLocaleString())}</td><td>${esc(x.endpoint)}</td><td>${esc(x.status)}</td><td>${x.responseTimeMs}</td></tr>`).join(''); };
+function renderChart(s) {
+  const d = { labels: s.entriesPerDay.map((x) => x.date), datasets: [{ label: 'Entries', data: s.entriesPerDay.map((x) => x.count), backgroundColor: getAccent(), borderRadius: 8 }] };
+  if (chart) { chart.data = d; chart.update(); }
+  else chart = new Chart($('chart'), { type: 'bar', data: d, options: { scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } } });
+}
+
+// ---------- place detail page ----------
+const wmo = (c) => c === 0 ? '☀️ Clear' : c <= 3 ? '⛅ Partly cloudy' : c <= 48 ? '🌫️ Fog' : c <= 57 ? '🌦️ Drizzle' : c <= 67 ? '🌧️ Rain' : c <= 77 ? '❄️ Snow' : c <= 82 ? '🌧️ Showers' : '⛈️ Thunderstorm';
+async function loadPlace(id) {
+  const box = $('v-place'); box.innerHTML = '<div class="sk" style="height:300px"></div><div class="sk"></div>';
+  try {
+    const p = await api('/api/locations/' + id);
+    const near = (p.nearbyPlaces || []).map((n, i) => `<div class="near" style="--i:${i}"><span>${esc(n.name)}<br><span class="mut">${(n.distanceM / 1000).toFixed(1)} km away</span></span><button data-q="${esc(n.name)}">Explore</button></div>`).join('') || '<p class="mut">No nearby attractions found.</p>';
+    box.innerHTML = `<div class="phero" style="${p.photoUrl ? `background-image:url('${esc(p.photoUrl)}')` : ''}"><div class="shade"><a href="#dashboard">← All places</a><h1>${esc(p.city || p.query)}</h1><div>${esc(p.formattedAddress)}</div></div></div>
+<div class="grid2 stg"><div class="card" style="--i:0"><h2>About</h2><p>${esc(p.description || 'No description found for this place.')}</p>
+<p class="mut">${p.lat.toFixed(5)}, ${p.lng.toFixed(5)} · ${esc(p.country || '')}</p>
+<a class="mut" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${p.lat},${p.lng}">Open in Google Maps</a>${p.wikiUrl ? ` · <a class="mut" target="_blank" rel="noopener" href="${esc(p.wikiUrl)}">Wikipedia</a>` : ''}</div>
+<div class="card" style="--i:1" id="wx"><h2>Weather now</h2><div class="sk"></div></div></div>
+<div class="grid2 stg"><div class="card" style="--i:2"><h2>On the map</h2><div id="pmap"></div></div><div class="card" style="--i:3"><h2>Nearby attractions</h2>${near}</div></div>`;
+    drawMap('pmap', [p]);
+    box.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => addPlace(b.dataset.q, b)));
+    api(`/api/locations/${id}/weather`).then((w) => {
+      $('wx').innerHTML = `<h2>Weather now</h2><div class="temp">${Math.round(w.current.temperature_2m)}°C</div><div class="mut">${wmo(w.current.weather_code)} · humidity ${w.current.relative_humidity_2m}% · wind ${w.current.wind_speed_10m} km/h</div><div style="margin-top:12px">` +
+        w.daily.time.map((d, i) => `<div class="day"><span>${new Date(d).toLocaleDateString(undefined, { weekday: 'short' })} ${wmo(w.daily.weather_code[i])}</span><span>${Math.round(w.daily.temperature_2m_min[i])}° / ${Math.round(w.daily.temperature_2m_max[i])}°</span></div>`).join('') + '</div>';
+    }).catch((e) => { if ($('wx')) $('wx').innerHTML = `<h2>Weather</h2><p class="mut">${esc(e.message)}</p>`; });
+  } catch (err) { box.innerHTML = `<div class="card"><div class="err">${esc(err.message)}</div><a href="#home">Back home</a></div>`; }
+}
+
+// ---------- map (Google Maps JS only draws the map; data comes from our backend) ----------
+let mapsReady;
+function loadMaps() {
+  mapsReady ??= api('/api/config').then(({ mapsKey }) => new Promise((res, rej) => {
+    if (!mapsKey) return rej(new Error('No GOOGLE_MAPS_BROWSER_KEY configured'));
+    window.__init = res; const s = document.createElement('script');
+    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(mapsKey)}&callback=__init`;
+    s.onerror = () => rej(new Error('Maps script failed to load')); document.head.appendChild(s);
+  }));
+  return mapsReady;
+}
+async function drawMap(id, pts) {
+  try {
+    await loadMaps(); const el = $(id); if (!el) return;
+    const m = new google.maps.Map(el, { center: { lat: 20, lng: 0 }, zoom: 2, mapTypeControl: false, streetViewControl: false });
+    const b = new google.maps.LatLngBounds();
+    pts.forEach((r, i) => { const pos = { lat: r.lat, lng: r.lng }; b.extend(pos);
+      setTimeout(() => new google.maps.Marker({ position: pos, map: m, title: r.formattedAddress, animation: google.maps.Animation.DROP }), i * 120); });
+    if (pts.length === 1) { m.setCenter(b.getCenter()); m.setZoom(14); } else if (pts.length) m.fitBounds(b, 40);
+  } catch (err) { $(id)?.insertAdjacentHTML('afterend', `<div class="mut">Map unavailable: ${esc(err.message)}</div>`); }
+}
+
+// ---------- themes ----------
+const THEMES = ['cove', 'espresso', 'eco'];
+const getAccent = () => getComputedStyle(document.documentElement).getPropertyValue('--acc').trim() || '#b0793f';
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  try { localStorage.setItem('theme', t); } catch (e) {}
+  Chart.defaults.color = getComputedStyle(document.documentElement).getPropertyValue('--mut').trim();
+  if (chart) { chart.data.datasets[0].backgroundColor = getAccent(); chart.update(); }
+}
+document.querySelectorAll('.dot').forEach((d) => d.addEventListener('click', () => applyTheme(d.dataset.t)));
+let saved = null; try { saved = localStorage.getItem('theme'); } catch (e) {}
+applyTheme(THEMES.includes(saved) ? saved : 'cove');
+route(); refresh();
+</script></body></html>
