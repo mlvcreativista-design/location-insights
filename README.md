@@ -57,4 +57,3 @@ Caching of repeated queries.
 - **Testing:** add unit tests for the API (Jest + Supertest) with mocked Google, Wikipedia and Open-Meteo responses.
 - **Docker and deployment:** add a Dockerfile and deploy to Render or Firebase Hosting so the app has a live link.
 - **Performance and safety:** add pagination for large tables, rate limiting on the API, and cache weather results for a few minutes.
-

@@ -141,13 +141,25 @@ app.get('/api/locations/:id', wrap(async (req, res) => {
 app.get('/api/locations/:id/weather', wrap(async (req, res) => {
   const d = await locations.doc(req.params.id).get();
   if (!d.exists) throw httpErr(404, 'Not found');
-  const { lat, lng } = d.data();
-  const q = new URLSearchParams({ latitude: lat, longitude: lng, timezone: 'auto', forecast_days: '3',
+  const x = d.data();
+  // Weather is cached in Firestore for 1 hour (saves calls, avoids rate limits)
+  if (x.weather && x.weatherAt && Date.now() - x.weatherAt < 60 * 60 * 1000) return res.json(x.weather);
+  const url = 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
+    latitude: x.lat, longitude: x.lng, timezone: 'auto', forecast_days: '3',
     current: 'temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code',
     daily: 'temperature_2m_max,temperature_2m_min,weather_code' });
-  const w = await callJson('open-meteo/forecast', `https://api.open-meteo.com/v1/forecast?${q}`);
-  if (w.status !== 'OK') throw httpErr(502, 'Weather service unavailable');
-  res.json({ current: w.data.current, daily: w.data.daily });
+  let w = await callJson('open-meteo/forecast', url);
+  if (w.status === 'HTTP_429') { // rate limited: wait and retry once
+    await new Promise((r) => setTimeout(r, 1500));
+    w = await callJson('open-meteo/forecast', url);
+  }
+  if (w.status === 'OK') {
+    const weather = { current: w.data.current, daily: w.data.daily };
+    await d.ref.update({ weather, weatherAt: Date.now() });
+    return res.json(weather);
+  }
+  if (x.weather) return res.json(x.weather); // old data is better than nothing
+  throw httpErr(502, 'Weather is busy right now. Please try again in a minute.');
 }));
 
 app.delete('/api/locations/:id', wrap(async (req, res) => {
