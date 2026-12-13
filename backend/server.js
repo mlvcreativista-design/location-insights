@@ -38,14 +38,20 @@ async function callGoogle(endpoint, params) {
 }
 
 // Generic timed + logged call for non-Google APIs (Wikipedia, Open-Meteo).
+// Retries up to 3 times when the API says "too many requests" (HTTP 429).
+const UA = 'LocationInsights/1.0 (https://github.com/mlvcreativista-design/location-insights; internship demo)';
 async function callJson(endpoint, url) {
   const start = Date.now();
   let status = 'NETWORK_ERROR', data = null;
-  try {
-    const r = await fetch(url, { headers: { 'User-Agent': 'LocationInsights/1.0 (internship demo)' } });
-    status = r.ok ? 'OK' : `HTTP_${r.status}`;
-    if (r.ok) data = await r.json();
-  } catch (e) { /* keep NETWORK_ERROR */ }
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': UA } });
+      status = r.ok ? 'OK' : `HTTP_${r.status}`;
+      if (r.ok) data = await r.json();
+    } catch (e) { status = 'NETWORK_ERROR'; }
+    if (status !== 'HTTP_429') break;
+    await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+  }
   await apiLogs.add({ endpoint, status, responseTimeMs: Date.now() - start,
     createdAt: admin.firestore.FieldValue.serverTimestamp() });
   return { status, data };
@@ -53,30 +59,34 @@ async function callJson(endpoint, url) {
 
 // Photo + short description from Wikipedia (tries a few search terms).
 async function wikiInfo(terms) {
+  let ok = true;
   for (const t of terms.filter(Boolean)) {
     const q = new URLSearchParams({ action: 'query', generator: 'search', gsrsearch: t, gsrlimit: '1',
       prop: 'pageimages|extracts|info', piprop: 'thumbnail', pithumbsize: '1000', exintro: '1',
       explaintext: '1', exsentences: '4', inprop: 'url', format: 'json' });
-    const { data } = await callJson('wikipedia/search', `https://en.wikipedia.org/w/api.php?${q}`);
+    const { status, data } = await callJson('wikipedia/search', `https://en.wikipedia.org/w/api.php?${q}`);
+    if (status !== 'OK') ok = false;
     const page = data?.query?.pages && Object.values(data.query.pages)[0];
     if (page) return { wikiTitle: page.title, description: page.extract || null,
-      photoUrl: page.thumbnail?.source || null, wikiUrl: page.fullurl || null };
+      photoUrl: page.thumbnail?.source || null, wikiUrl: page.fullurl || null, ok };
   }
-  return { wikiTitle: null, description: null, photoUrl: null, wikiUrl: null };
+  return { wikiTitle: null, description: null, photoUrl: null, wikiUrl: null, ok };
 }
 
-// Nearby attractions = Wikipedia articles within 10 km.
+// Nearby attractions = Wikipedia articles within 10 km. Returns null if the call failed.
 async function wikiNearby(lat, lng) {
   const q = new URLSearchParams({ action: 'query', list: 'geosearch', gscoord: `${lat}|${lng}`,
     gsradius: '10000', gslimit: '9', format: 'json' });
-  const { data } = await callJson('wikipedia/geosearch', `https://en.wikipedia.org/w/api.php?${q}`);
+  const { status, data } = await callJson('wikipedia/geosearch', `https://en.wikipedia.org/w/api.php?${q}`);
+  if (status !== 'OK') return null;
   return (data?.query?.geosearch || []).map((g) => ({ name: g.title, distanceM: Math.round(g.dist) }));
 }
 
 async function enrichPlace(query, city, lat, lng) {
-  const [info, nearbyPlaces] = await Promise.all([
+  const [info, nearby] = await Promise.all([
     wikiInfo([query, query.split(',')[0], city]), wikiNearby(lat, lng)]);
-  return { ...info, nearbyPlaces, enriched: true };
+  const { ok, ...rest } = info;
+  return { ...rest, nearbyPlaces: nearby || [], enriched: ok && nearby !== null, enrichTriedAt: Date.now() };
 }
 
 const comp = (r, ...types) =>
@@ -131,8 +141,13 @@ app.get('/api/locations/:id', wrap(async (req, res) => {
   const d = await locations.doc(req.params.id).get();
   if (!d.exists) throw httpErr(404, 'Not found');
   const x = d.data();
-  if (!x.enriched) { // backfill entries saved before photos existed
-    await d.ref.update(await enrichPlace(x.query, x.city, x.lat, x.lng));
+  const missing = !x.enriched || !(x.nearbyPlaces || []).length;
+  if (missing && (!x.enrichTriedAt || Date.now() - x.enrichTriedAt > 120000)) { // retry at most every 2 min
+    const extra = await enrichPlace(x.query, x.city, x.lat, x.lng);
+    const upd = { enrichTriedAt: Date.now(), enriched: extra.enriched || !!x.enriched };
+    for (const k of ['wikiTitle', 'description', 'photoUrl', 'wikiUrl']) if (extra[k]) upd[k] = extra[k];
+    if (extra.nearbyPlaces.length) upd.nearbyPlaces = extra.nearbyPlaces;
+    await d.ref.update(upd);
     return res.json(serialize(await d.ref.get()));
   }
   res.json(serialize(d));
