@@ -40,16 +40,16 @@ async function callGoogle(endpoint, params) {
 // Generic timed + logged call for non-Google APIs (Wikipedia, Open-Meteo).
 // Retries up to 3 times when the API says "too many requests" (HTTP 429).
 const UA = 'LocationInsights/1.0 (https://github.com/mlvcreativista-design/location-insights; internship demo)';
-async function callJson(endpoint, url) {
+async function callJson(endpoint, url, tries = 3) {
   const start = Date.now();
   let status = 'NETWORK_ERROR', data = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < tries; attempt++) {
     try {
       const r = await fetch(url, { headers: { 'User-Agent': UA } });
       status = r.ok ? 'OK' : `HTTP_${r.status}`;
       if (r.ok) data = await r.json();
     } catch (e) { status = 'NETWORK_ERROR'; }
-    if (status !== 'HTTP_429') break;
+    if (status !== 'HTTP_429' || attempt === tries - 1) break;
     await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
   }
   await apiLogs.add({ endpoint, status, responseTimeMs: Date.now() - start,
@@ -153,6 +153,35 @@ app.get('/api/locations/:id', wrap(async (req, res) => {
   res.json(serialize(d));
 }));
 
+// Backup weather provider (MET Norway: free, no key). Converted to the same shape as Open-Meteo.
+const metCode = (s = '') => s.includes('thunder') ? 95 : /snow|sleet/.test(s) ? 73 : s.includes('showers') ? 80
+  : s.includes('rain') ? 63 : s.includes('fog') ? 45 : s.startsWith('cloudy') ? 3 : s.startsWith('partlycloudy') ? 2
+  : s.startsWith('fair') ? 1 : 0;
+async function metWeather(lat, lng) {
+  const url = `https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=${lat.toFixed(4)}&lon=${lng.toFixed(4)}`;
+  const { status, data } = await callJson('met-norway/forecast', url, 2);
+  const ts = data?.properties?.timeseries;
+  if (status !== 'OK' || !ts?.length) return null;
+  const offsetMs = Math.round(lng / 15) * 3600000; // rough local time from longitude
+  const sym = (e) => (e.data.next_1_hours || e.data.next_6_hours || e.data.next_12_hours)?.summary?.symbol_code || '';
+  const now = ts[0].data.instant.details;
+  const days = {};
+  for (const e of ts) {
+    const l = new Date(new Date(e.time).getTime() + offsetMs);
+    const d = (days[l.toISOString().slice(0, 10)] ||= { temps: [], code: null, gap: 99 });
+    d.temps.push(e.data.instant.details.air_temperature);
+    const gap = Math.abs(l.getUTCHours() - 12); // use the symbol closest to midday
+    if (gap < d.gap && sym(e)) { d.gap = gap; d.code = metCode(sym(e)); }
+  }
+  const keys = Object.keys(days).slice(0, 3);
+  return {
+    current: { temperature_2m: now.air_temperature, relative_humidity_2m: Math.round(now.relative_humidity ?? 0),
+      wind_speed_10m: Math.round((now.wind_speed || 0) * 3.6), weather_code: metCode(sym(ts[0])) },
+    daily: { time: keys, temperature_2m_max: keys.map((k) => Math.max(...days[k].temps)),
+      temperature_2m_min: keys.map((k) => Math.min(...days[k].temps)), weather_code: keys.map((k) => days[k].code ?? 0) },
+  };
+}
+
 app.get('/api/locations/:id/weather', wrap(async (req, res) => {
   const d = await locations.doc(req.params.id).get();
   if (!d.exists) throw httpErr(404, 'Not found');
@@ -163,13 +192,9 @@ app.get('/api/locations/:id/weather', wrap(async (req, res) => {
     latitude: x.lat, longitude: x.lng, timezone: 'auto', forecast_days: '3',
     current: 'temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code',
     daily: 'temperature_2m_max,temperature_2m_min,weather_code' });
-  let w = await callJson('open-meteo/forecast', url);
-  if (w.status === 'HTTP_429') { // rate limited: wait and retry once
-    await new Promise((r) => setTimeout(r, 1500));
-    w = await callJson('open-meteo/forecast', url);
-  }
-  if (w.status === 'OK') {
-    const weather = { current: w.data.current, daily: w.data.daily };
+  const w = await callJson('open-meteo/forecast', url, 1); // one try, then switch to the backup provider
+  const weather = w.status === 'OK' ? { current: w.data.current, daily: w.data.daily } : await metWeather(x.lat, x.lng);
+  if (weather) {
     await d.ref.update({ weather, weatherAt: Date.now() });
     return res.json(weather);
   }
