@@ -8,7 +8,6 @@ admin.initializeApp({ credential: admin.credential.applicationDefault() });
 const db = admin.firestore();
 const locations = db.collection('locations');
 const apiLogs = db.collection('api_logs');
-const KEY = process.env.GOOGLE_API_KEY;
 
 const app = express();
 app.use(cors());
@@ -21,23 +20,7 @@ const wrap = (fn) => (req, res) => fn(req, res).catch((e) => {
 });
 const httpErr = (status, message) => Object.assign(new Error(message), { status });
 
-// Calls Google and logs every outgoing call (endpoint, status, response time).
-async function callGoogle(endpoint, params) {
-  const url = `https://maps.googleapis.com/maps/api/${endpoint}/json?` +
-    new URLSearchParams({ ...params, key: KEY });
-  const start = Date.now();
-  let status = 'NETWORK_ERROR', data = null;
-  try {
-    const r = await fetch(url);
-    data = await r.json();
-    status = data.status || `HTTP_${r.status}`;
-  } catch (e) { /* status stays NETWORK_ERROR */ }
-  await apiLogs.add({ endpoint, status, responseTimeMs: Date.now() - start,
-    createdAt: admin.firestore.FieldValue.serverTimestamp() });
-  return { status, data };
-}
-
-// Generic timed + logged call for non-Google APIs (Wikipedia, Open-Meteo).
+// Generic timed + logged call for external APIs (Nominatim, Wikipedia, Open-Meteo).
 // Retries up to 3 times when the API says "too many requests" (HTTP 429).
 const UA = 'LocationInsights/1.0 (https://github.com/mlvcreativista-design/location-insights; internship demo)';
 async function callJson(endpoint, url, tries = 3) {
@@ -55,6 +38,17 @@ async function callJson(endpoint, url, tries = 3) {
   await apiLogs.add({ endpoint, status, responseTimeMs: Date.now() - start,
     createdAt: admin.firestore.FieldValue.serverTimestamp() });
   return { status, data };
+}
+
+// Geocoding with OpenStreetMap Nominatim (free, no key). Its policy allows at most 1 request per second.
+let nextGeocodeAt = 0;
+async function geocode(address) {
+  const wait = Math.max(0, nextGeocodeAt - Date.now());
+  nextGeocodeAt = Date.now() + wait + 1100;
+  await new Promise((r) => setTimeout(r, wait));
+  const q = new URLSearchParams({ q: address, format: 'jsonv2', addressdetails: '1', limit: '1',
+    'accept-language': 'en' });
+  return callJson('nominatim/search', `https://nominatim.openstreetmap.org/search?${q}`, 1);
 }
 
 // Photo + short description from Wikipedia (tries a few search terms).
@@ -89,39 +83,34 @@ async function enrichPlace(query, city, lat, lng) {
   return { ...rest, nearbyPlaces: nearby || [], enriched: ok && nearby !== null, enrichTriedAt: Date.now() };
 }
 
-const comp = (r, ...types) =>
-  (r.address_components || []).find((c) => types.some((t) => c.types.includes(t)))?.long_name || null;
 const serialize = (d) => {
   const x = d.data();
   return { id: d.id, ...x, createdAt: x.createdAt?.toDate().toISOString() || null };
 };
 
-app.get('/api/config', (_req, res) => res.json({ mapsKey: process.env.GOOGLE_MAPS_BROWSER_KEY || '' }));
-
 app.post('/api/locations', wrap(async (req, res) => {
   const query = typeof req.body.query === 'string' ? req.body.query.trim() : '';
   if (query.length < 2 || query.length > 200) throw httpErr(400, 'query must be a string of 2-200 characters');
-  if (!KEY) throw httpErr(500, 'Server is missing GOOGLE_API_KEY');
 
-  // Bonus: cache - repeated query does not call Google again
+  // Bonus: cache - repeated query does not call the geocoder again
   const hit = await locations.where('queryNormalized', '==', query.toLowerCase()).limit(1).get();
   if (!hit.empty) return res.json({ ...serialize(hit.docs[0]), cached: true });
 
-  const geo = await callGoogle('geocode', { address: query });
-  if (geo.status === 'ZERO_RESULTS') throw httpErr(404, 'No results found for that place');
-  if (geo.status !== 'OK') throw httpErr(502, `Google Geocoding error: ${geo.status}`);
-  const r = geo.data.results[0];
-  const { lat, lng } = r.geometry.location;
+  const geo = await geocode(query);
+  if (geo.status !== 'OK') throw httpErr(502, `Geocoding error: ${geo.status}`);
+  const r = geo.data?.[0];
+  if (!r) throw httpErr(404, 'No results found for that place');
+  const lat = Number(r.lat), lng = Number(r.lon);
+  const a = r.address || {};
 
   // Photo, description and nearby attractions (best-effort, never fails the request).
-  const city = comp(r, 'locality', 'postal_town', 'administrative_area_level_2');
+  const city = a.city || a.town || a.village || a.municipality || a.state_district || a.county || null;
   const extra = await enrichPlace(query, city, lat, lng);
 
   const entry = {
-    query, queryNormalized: query.toLowerCase(), formattedAddress: r.formatted_address,
-    lat, lng, placeId: r.place_id,
-    city: comp(r, 'locality', 'postal_town', 'administrative_area_level_2'),
-    country: comp(r, 'country'), ...extra, apiStatus: geo.status,
+    query, queryNormalized: query.toLowerCase(), formattedAddress: r.display_name,
+    lat, lng, placeId: String(r.place_id),
+    city, country: a.country || null, ...extra, apiStatus: geo.status,
     createdAt: admin.firestore.FieldValue.serverTimestamp(),
   };
   const ref = await locations.add(entry);

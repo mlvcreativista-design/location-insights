@@ -4,6 +4,8 @@
 <title>Location Insights</title>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;1,500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
 :root,[data-theme=cove]{--bg:#efe6da;--card:rgba(255,255,255,.66);--ink:#2a2520;--mut:#7a6f63;--pri:#2a2520;--onpri:#fff;--acc:#b0793f;--bd:rgba(80,60,40,.14);--err:#b3362b;--b1:#f3d9b8;--b2:#cfe0e6}
 [data-theme=espresso]{--bg:#17100c;--card:rgba(255,255,255,.06);--ink:#f3e9dc;--mut:#a39382;--pri:#d9b26f;--onpri:#1a120d;--acc:#d9b26f;--bd:rgba(217,178,111,.22);--err:#ff8a7a;--b1:#4a2f1d;--b2:#2b1d14}
@@ -40,7 +42,7 @@ button:hover{transform:translateY(-2px)}button:disabled{opacity:.6}button.link{b
 .imw{overflow:hidden;height:150px}.im{height:100%;background:linear-gradient(135deg,var(--b1),var(--acc)) center/cover;display:grid;place-items:center;font:600 3rem 'Cormorant Garamond',serif;color:#fff;transition:transform .6s}.pc:hover .im{transform:scale(1.1)}.pb{padding:12px 14px}
 .phero{height:340px;border-radius:28px;background:linear-gradient(135deg,var(--b1),var(--acc)) center/cover;display:flex;align-items:flex-end;overflow:hidden;margin-bottom:16px}
 .shade{width:100%;padding:60px 26px 24px;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.7))}.shade h1{margin:0;color:#fff}.shade a{color:#fff;opacity:.85;text-decoration:none;font-size:.9rem}
-#map,#pmap{height:340px;border-radius:16px;overflow:hidden}
+#map,#pmap{position:relative;z-index:0;height:340px;border-radius:16px;overflow:hidden}
 .near{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:9px 0;border-bottom:1px solid var(--bd);animation:rise .5s both;animation-delay:calc(var(--i)*60ms)}.near button{padding:6px 14px;font-size:.8rem}
 .day{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--bd)}.temp{font-family:'Cormorant Garamond',serif;font-size:3rem;font-weight:600;color:var(--acc)}
 .sk{height:120px;border-radius:20px;margin-bottom:14px;background:linear-gradient(90deg,var(--card) 25%,var(--bd) 50%,var(--card) 75%) 0 0/200% 100%;animation:shimmer 1.2s linear infinite}
@@ -54,7 +56,7 @@ th,td{text-align:left;padding:10px;border-bottom:1px solid var(--bd);white-space
 <div class="themes"><button class="dot" data-t="cove" style="background:#b0793f" aria-label="Coastal"></button><button class="dot" data-t="espresso" style="background:#2a1a12" aria-label="Espresso"></button><button class="dot" data-t="eco" style="background:#2f6b3a" aria-label="Eco"></button></div></nav>
 
 <section id="v-home" class="view" hidden>
-<div class="hero stg"><p class="kicker" style="--i:0">Geocoding &middot; Firestore &middot; Google Maps</p>
+<div class="hero stg"><p class="kicker" style="--i:0">Geocoding &middot; Firestore &middot; OpenStreetMap</p>
 <h1 style="--i:1">Every place, <em>beautifully mapped</em></h1>
 <p class="sub" style="--i:2">Type any address or landmark. We find its coordinates, photo, weather and nearby attractions.</p>
 <form id="f" class="search" style="--i:3"><input id="q" placeholder="e.g. Taj Mahal, Agra" required minlength="2" maxlength="200"><button id="b">Search</button></form><div id="msg"></div></div>
@@ -175,26 +177,19 @@ async function loadPlace(id) {
   } catch (err) { box.innerHTML = `<div class="card"><div class="err">${esc(err.message)}</div><a href="#home">Back home</a></div>`; }
 }
 
-// ---------- map (Google Maps JS only draws the map; data comes from our backend) ----------
-let mapsReady;
-function loadMaps() {
-  mapsReady ??= api('/api/config').then(({ mapsKey }) => new Promise((res, rej) => {
-    if (!mapsKey) return rej(new Error('No GOOGLE_MAPS_BROWSER_KEY configured'));
-    window.__init = res; const s = document.createElement('script');
-    s.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(mapsKey)}&callback=__init`;
-    s.onerror = () => rej(new Error('Maps script failed to load')); document.head.appendChild(s);
-  }));
-  return mapsReady;
-}
-async function drawMap(id, pts) {
+// ---------- map (Leaflet + OpenStreetMap draws the map; data comes from our backend) ----------
+const maps = {};
+function drawMap(id, pts) {
+  const el = $(id); if (!el) return;
   try {
-    await loadMaps(); const el = $(id); if (!el) return;
-    const m = new google.maps.Map(el, { center: { lat: 20, lng: 0 }, zoom: 2, mapTypeControl: false, streetViewControl: false });
-    const b = new google.maps.LatLngBounds();
-    pts.forEach((r, i) => { const pos = { lat: r.lat, lng: r.lng }; b.extend(pos);
-      setTimeout(() => new google.maps.Marker({ position: pos, map: m, title: r.formattedAddress, animation: google.maps.Animation.DROP }), i * 120); });
-    if (pts.length === 1) { m.setCenter(b.getCenter()); m.setZoom(14); } else if (pts.length) m.fitBounds(b, 40);
-  } catch (err) { $(id)?.insertAdjacentHTML('afterend', `<div class="mut">Map unavailable: ${esc(err.message)}</div>`); }
+    maps[id]?.remove(); // Leaflet needs the old map removed before drawing again
+    const m = maps[id] = L.map(el).setView([20, 0], 2);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' }).addTo(m);
+    const all = pts.map((r) => [r.lat, r.lng]);
+    pts.forEach((r, i) => L.marker(all[i], { title: r.formattedAddress }).addTo(m));
+    if (all.length === 1) m.setView(all[0], 14); else if (all.length) m.fitBounds(all, { padding: [40, 40], maxZoom: 14 });
+  } catch (err) { el.insertAdjacentHTML('afterend', `<div class="mut">Map unavailable: ${esc(err.message)}</div>`); }
 }
 
 // ---------- themes ----------
